@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>사진 지도</title>
+<title>사진 지도 일기</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link href="https://fonts.googleapis.com/css2?family=Jua&family=IBM+Plex+Sans+KR:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -21,23 +21,47 @@ h1{font:400 30px/1 Jua,sans-serif;margin:0}
 #map{flex:1;min-height:300px}
 .strip{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding:10px 14px calc(10px + env(safe-area-inset-bottom));background:var(--bg)}
 .strip:empty{display:none}
-.card{flex:0 0 110px;scroll-snap-align:start;border:1px solid var(--line);background:var(--card);border-radius:12px;overflow:hidden;padding:0;cursor:pointer;color:var(--ink);font:inherit;text-align:start}
+.card{display:flex;flex-direction:column;flex:0 0 110px;scroll-snap-align:start;border:1px solid var(--line);background:var(--card);border-radius:12px;overflow:hidden;padding:0;cursor:pointer;color:var(--ink);font:inherit;text-align:start}
 .card img{width:100%;height:80px;object-fit:cover;display:block}
 .card span{display:block;padding:5px 7px;font-size:12px;line-height:1.3}
 .card b{color:var(--pin)}
 .dot{width:22px;height:22px;border-radius:50%;background:var(--pin);border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4);display:grid;place-items:center;color:#fff;font:700 11px/1 sans-serif}
-.pop img{width:220px;max-width:60vw;max-height:220px;object-fit:cover;border-radius:8px;display:block}
-.pop p{margin:6px 0 0;font:14px/1.4 "IBM Plex Sans KR",sans-serif}
+.dot.has{background:#2f7d5b}
+.card .line{padding-top:0;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#notice{margin:0 14px 8px;padding:10px 12px;border-radius:10px;background:var(--card);border:1px solid var(--pin);font-size:14px}
+[hidden]{display:none!important}
+#sheet{position:fixed;inset:0 0 auto;width:100%;max-width:560px;height:var(--vvh,100dvh);max-height:none;margin:0 auto;padding:0;border:0;background:var(--bg);color:var(--ink)}
+#sheet[open]{display:flex;flex-direction:column}
+.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:calc(10px + env(safe-area-inset-top)) 14px 10px;border-bottom:1px solid var(--line)}
+#state{font-size:14px;color:var(--mute)}
+#state.bad{color:var(--pin);font-weight:600}
+.body{flex:1;overflow-y:auto;padding:14px 14px calc(14px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:12px}
+.body img{width:100%;max-height:38vh;object-fit:contain;border-radius:12px;background:var(--card);flex:none}
+.body label{font-weight:600}
+#text{width:100%;flex:1 0 180px;resize:none;padding:12px;border:1.5px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);font:16px/1.6 "IBM Plex Sans KR",system-ui,sans-serif}
+.foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:14px}
+.foot a{color:inherit}
+#del{font:inherit;min-height:44px;padding:0 8px;border:0;background:none;color:var(--pin);cursor:pointer}
 </style>
 </head>
 <body>
 <header>
-  <h1>사진 지도</h1>
+  <h1>사진 지도 일기</h1>
   <div class="btns"><label class="btn main" for="file">사진 고르기</label><input id="file" type="file" accept="image/*" multiple></div>
 </header>
-<p class="tip">아이폰: 사진 고르는 화면 위 <b>옵션</b> → <b>위치</b>를 켜야 위치가 같이 와요. 사진은 이 기기 안에서만 읽고 어디에도 올리지 않아요.</p>
+<p class="tip">아이폰: 사진 고르는 화면 위 <b>옵션</b> → <b>위치</b>를 켜야 위치가 같이 와요. 핀을 누르면 일기를 쓸 수 있어요. 사진과 일기는 이 기기 안에만 저장돼요.</p>
+<p id="notice" role="status" hidden></p>
 <div id="map"></div>
 <div class="strip" id="strip"></div>
+<dialog id="sheet" aria-labelledby="when">
+  <div class="bar"><span id="state" role="status"></span><button class="btn main" id="done" type="button">저장하고 닫기</button></div>
+  <div class="body">
+    <img id="photo" alt="">
+    <label for="text" id="when"></label>
+    <textarea id="text" placeholder="여기서 무슨 일이 있었나요?"></textarea>
+    <div class="foot"><a id="apple" target="_blank" rel="noopener">애플 지도에서 열기</a><button id="del" type="button">이 사진과 일기 지우기</button></div>
+  </div>
+</dialog>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 {
@@ -85,6 +109,45 @@ function exifDate(s){ // "2026:12:07 14:03:22" → Date (기기 현지 시각)
 }
 
 
+/* ---------- 저장 서랍 (IndexedDB): 이 기기의 브라우저 안에만 있음 ---------- */
+const $=id=>document.getElementById(id);
+let opening;
+function openDB(){
+  return opening??=new Promise((ok,no)=>{
+    const q=indexedDB.open('photo-diary',1);
+    q.onupgradeneeded=()=>q.result.createObjectStore('entries',{keyPath:'id'});
+    q.onsuccess=()=>{q.result.onclose=()=>{opening=null};ok(q.result)};
+    q.onerror=()=>{opening=null;no(q.error)};
+  });
+}
+async function store(mode,work){ // 저장이 정말 끝난 뒤(oncomplete)에만 성공으로 봄
+  const db=await openDB();
+  return new Promise((ok,no)=>{
+    const tx=db.transaction('entries',mode), q=work(tx.objectStore('entries'));
+    tx.oncomplete=()=>ok(q.result);
+    tx.onerror=tx.onabort=()=>no(tx.error);
+  });
+}
+const loadAll=()=>store('readonly',s=>s.getAll());
+const saveEntry=it=>store('readwrite',s=>s.put({id:it.id,photo:it.photo,type:it.type,date:it.date,lat:it.lat,lon:it.lon,text:it.text}));
+const removeEntry=id=>store('readwrite',s=>s.delete(id));
+async function photoId(buf){ // 같은 사진이면 같은 번호가 나옴 → 두 번 넣어도 한 번만 저장
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256',buf))].map(b=>b.toString(16).padStart(2,'0')).join('');
+}
+async function shrink(file){ // 저장 공간을 아끼려고 긴 쪽을 1600px로 줄임
+  const url=URL.createObjectURL(file);
+  try{
+    const img=new Image();img.src=url;await img.decode();
+    const k=Math.min(1,1600/Math.max(img.naturalWidth,img.naturalHeight)), c=document.createElement('canvas');
+    c.width=Math.round(img.naturalWidth*k);c.height=Math.round(img.naturalHeight*k);
+    c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+    const b=await new Promise(ok=>c.toBlob(ok,'image/jpeg',.85));
+    c.width=c.height=0;
+    return b||file;
+  }catch(err){return file}finally{URL.revokeObjectURL(url)}
+}
+function notice(t){$('notice').textContent=t;$('notice').hidden=!t}
+
 /* ---------- 2. 진짜 지도 (Leaflet + OpenStreetMap) ---------- */
 const map=L.map('map',{zoomControl:true}).setView([36.4,127.8],7);
 let tiles=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap'}).addTo(map);
@@ -95,27 +158,94 @@ const layer=L.layerGroup().addTo(map);
 let items=[];
 const fmt=d=>d?d.toLocaleString('ko-KR',{year:'numeric',month:'long',day:'numeric',weekday:'short',hour:'2-digit',minute:'2-digit'}):'시간 정보 없음';
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function render(){
+function render(fit=true){
   items.sort((a,b)=>(a.date||Infinity)-(b.date||Infinity));
   layer.clearLayers();
   const placed=items.filter(it=>it.lat!=null);
   placed.forEach((it,n)=>{
-    it.marker=L.marker([it.lat,it.lon],{icon:L.divIcon({className:'',html:`<div class="dot">${n+1}</div>`,iconSize:[22,22],iconAnchor:[11,11]})})
-      .bindPopup(`<div class="pop"><img src="${it.url}" alt=""><p><b>${esc(fmt(it.date))}</b><br><a href="https://maps.apple.com/?ll=${it.lat},${it.lon}&q=${encodeURIComponent('사진 찍은 곳')}" target="_blank" rel="noopener">애플 지도에서 열기</a></p></div>`,{maxWidth:260})
+    it.marker=L.marker([it.lat,it.lon],{icon:L.divIcon({className:'',html:`<div class="dot${it.text.trim()?' has':''}">${n+1}</div>`,iconSize:[22,22],iconAnchor:[11,11]})})
+      .on('click',()=>openSheet(it))
       .addTo(layer);
   });
   const route=placed.filter(it=>it.date).map(it=>[it.lat,it.lon]);
   if(route.length>1) L.polyline(route,{color:'#ff5a4e',weight:3,dashArray:'6 8',opacity:.8}).addTo(layer);
-  document.getElementById('strip').innerHTML=items.map((it,i)=>`<button class="card" data-i="${i}"><img src="${it.url}" alt=""><span>${esc(fmt(it.date))}${it.lat==null?'<br><b>위치 없음</b>':''}</span></button>`).join('');
-  if(placed.length) map.fitBounds(L.latLngBounds(placed.map(it=>[it.lat,it.lon])),{padding:[40,40],maxZoom:16});
+  document.getElementById('strip').innerHTML=items.map((it,i)=>`<button class="card" data-i="${i}"><img src="${it.url}" alt=""><span>${esc(fmt(it.date))}${it.lat==null?'<br><b>위치 없음</b>':''}</span>${it.text.trim()?`<span class="line">${esc(it.text.trim())}</span>`:''}</button>`).join('');
+  map.invalidateSize({pan:false}); // 아래 사진 줄이 생기면 지도 크기가 바뀜
+  if(fit&&placed.length) map.fitBounds(L.latLngBounds(placed.map(it=>[it.lat,it.lon])),{padding:[40,40],maxZoom:16});
 }
 document.getElementById('strip').addEventListener('click',e=>{const c=e.target.closest('.card');if(!c)return;const it=items[+c.dataset.i];
-  if(it.marker){map.setView([it.lat,it.lon],Math.max(map.getZoom(),16));it.marker.openPopup()}else alertBox('이 사진에는 위치 정보가 없어요.')});
-function alertBox(t){const p=L.popup().setLatLng(map.getCenter()).setContent(esc(t)).openOn(map)}
-document.getElementById('file').addEventListener('change',async e=>{
-  for(const f of e.target.files){let ex={};try{ex=readExif(await f.arrayBuffer())}catch(err){}
-    items.push({url:URL.createObjectURL(f),date:exifDate(ex.date),lat:ex.lat??null,lon:ex.lon??null})}
-  e.target.value='';render();
+  if(it.lat!=null) map.setView([it.lat,it.lon],Math.max(map.getZoom(),16));
+  openSheet(it)});
+
+/* ---------- 3. 일기 쓰는 화면 ---------- */
+let current=null, timer=0, armed=0;
+function state(t,bad){$('state').textContent=t;$('state').classList.toggle('bad',!!bad)}
+function openSheet(it){
+  current=it;disarm();
+  $('photo').src=it.url;
+  $('when').textContent=fmt(it.date);
+  $('text').value=it.text;
+  $('apple').hidden=it.lat==null;
+  if(it.lat!=null) $('apple').href=`https://maps.apple.com/?ll=${it.lat},${it.lon}&q=${encodeURIComponent('사진 찍은 곳')}`;
+  state(it.saved?'':'이 사진은 아직 저장되지 않았어요',!it.saved);
+  $('sheet').showModal();
+}
+async function flush(){ // 지금 쓴 글을 서랍에 넣기
+  clearTimeout(timer);
+  const it=current;
+  if(!it||(it.saved&&it.text===$('text').value)) return true;
+  const text=it.text=$('text').value;
+  it.saved=false;state('저장하는 중');
+  try{await saveEntry(it)}
+  catch(err){if(current===it)state('저장하지 못했어요. 글을 복사해 두세요',true);return false}
+  if(it.text===text) it.saved=true;
+  if(current===it) state('저장했어요');
+  return true;
+}
+async function closeSheet(){
+  if(!await flush()) return;
+  current=null;$('sheet').close();render(false);
+}
+function disarm(){clearTimeout(armed);armed=0;$('del').textContent='이 사진과 일기 지우기'}
+$('text').addEventListener('input',()=>{state('쓰는 중');clearTimeout(timer);timer=setTimeout(flush,600)});
+$('done').addEventListener('click',closeSheet);
+$('sheet').addEventListener('cancel',e=>{e.preventDefault();closeSheet()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)flush()}); // 다른 앱으로 넘어가도 글이 남게
+$('del').addEventListener('click',async()=>{
+  if(!armed){$('del').textContent='정말 지울까요? 한 번 더 누르기';armed=setTimeout(disarm,4000);return}
+  disarm();clearTimeout(timer);
+  const it=current;current=null; // 지우는 동안 자동 저장이 되살리지 않게
+  try{await removeEntry(it.id)}catch(err){current=it;state('지우지 못했어요',true);return}
+  items=items.filter(x=>x!==it);
+  $('sheet').close();URL.revokeObjectURL(it.url);render(false);
+});
+if(window.visualViewport){ // 키보드가 올라오면 남은 높이에 맞춤
+  const fitHeight=()=>document.documentElement.style.setProperty('--vvh',visualViewport.height+'px');
+  visualViewport.addEventListener('resize',fitHeight);fitHeight();
+}
+
+/* ---------- 4. 사진 넣기, 다시 열었을 때 불러오기 ---------- */
+const withUrl=e=>({...e,url:URL.createObjectURL(new Blob([e.photo],{type:e.type}))});
+const ready=loadAll().then(all=>{items=all.map(e=>({...withUrl(e),saved:true}));render()})
+  .catch(()=>notice('이 브라우저에서는 저장 공간을 쓸 수 없어요. 개인정보 보호 모드라면 일반 창에서 열어 주세요.'));
+$('file').addEventListener('change',async e=>{
+  const files=[...e.target.files];e.target.value='';
+  await ready;
+  let same=0,failed=0;notice('사진을 저장하는 중이에요.');
+  for(const f of files){
+    try{
+      const buf=await f.arrayBuffer(), id=await photoId(buf);
+      if(items.some(it=>it.id===id)){same++;continue}
+      let ex={};try{ex=readExif(buf)}catch(err){}
+      const small=await shrink(f);
+      const it=withUrl({id,photo:await small.arrayBuffer(),type:small.type,date:exifDate(ex.date),lat:ex.lat??null,lon:ex.lon??null,text:''});
+      items.push(it);
+      try{await saveEntry(it);it.saved=true}catch(err){failed++}
+    }catch(err){failed++}
+  }
+  navigator.storage?.persist?.().catch(()=>{}); // 브라우저에 "함부로 지우지 말아 달라"고 부탁
+  notice([failed&&`사진 ${failed}장을 저장하지 못했어요. 저장 공간이 부족할 수 있어요.`,same&&`이미 넣은 사진 ${same}장은 건너뛰었어요.`].filter(Boolean).join(' '));
+  render();
 });
 }
 </script>
